@@ -1,0 +1,48 @@
+diff --git a/Sources/BuildScripts/Package.swift b/Sources/BuildScripts/Package.swift
+index e47fc7a..0a7fd7a 100644
+--- a/Sources/BuildScripts/Package.swift
++++ b/Sources/BuildScripts/Package.swift
+@@ -9,7 +9,7 @@ let package = Package(
+         .executable(name: "build", targets: ["build"])
+     ],
+     dependencies: [
+-        .package(url: "https://github.com/mpvkit/BuildShared.git", branch: "main")
++        .package(path: "../../../BuildShared")
+     ],
+     targets: [
+         .executableTarget(
+diff --git a/Sources/BuildScripts/XCFrameworkBuild/main.swift b/Sources/BuildScripts/XCFrameworkBuild/main.swift
+index 47d59e7..e371046 100644
+--- a/Sources/BuildScripts/XCFrameworkBuild/main.swift
++++ b/Sources/BuildScripts/XCFrameworkBuild/main.swift
+@@ -32,7 +32,7 @@ enum Library: String, CaseIterable, BuildLibrary {
+         case .spirvcross:  // parsing and converting SPIR-V to other shader languages.
+             return "vulkan-sdk-1.4.309.0"
+         case .libplacebo:
+-            return "v7.360.1"
++            return "rect_samplers_fix" // mpvkit-build: MR 962 head 172aff82 (checked after the clone)
+         }
+     }
+ 
+@@ -49,7 +49,7 @@ enum Library: String, CaseIterable, BuildLibrary {
+         case .spirvcross:
+             return "https://github.com/KhronosGroup/SPIRV-Cross"
+         case .libplacebo:
+-            return "https://github.com/haasn/libplacebo"
++            return "https://code.videolan.org/kasper93/libplacebo.git" // mpvkit-build: MR 962 source branch
+         }
+     }
+ 
+diff --git a/docs/Package.template.swift b/docs/Package.template.swift
+index 6b93d09..42831e6 100644
+--- a/docs/Package.template.swift
++++ b/docs/Package.template.swift
+@@ -4,7 +4,7 @@ import PackageDescription
+ 
+ let package = Package(
+     name: "libplacebo",
+-    platforms: [.macOS(.v11), .iOS(.v14), .tvOS(.v14)],
++    platforms: [.macOS(.v12), .iOS(.v15), .tvOS(.v15)],
+     products: [
+         .library(
+             name: "Libplacebo", 

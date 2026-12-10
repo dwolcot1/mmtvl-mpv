@@ -1,0 +1,173 @@
+diff -ruN a/Sources/BuildScripts/XCFrameworkBuild/base.swift b/Sources/BuildScripts/XCFrameworkBuild/base.swift
+--- a/Sources/BuildScripts/XCFrameworkBuild/base.swift
++++ b/Sources/BuildScripts/XCFrameworkBuild/base.swift
+@@ -91,7 +91,7 @@
+ }
+ 
+ class BaseBuild {
+-    static let defaultPath = "/Library/Frameworks/Python.framework/Versions/Current/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
++    static let defaultPath = (ProcessInfo.processInfo.environment["MPVKB_TOOLS_BIN"].map { $0 + ":" } ?? "") + "/Library/Frameworks/Python.framework/Versions/Current/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+     static var platforms = PlatformType.allCases
+     static var options = ArgumentOptions()
+     static let splitPlatformGroups = [
+@@ -131,6 +131,11 @@
+                 if !fileName.hasSuffix(".patch") {
+                     continue
+                 }
++                // mpvkit-build: MPVKB_SKIP_PATCHES lists patch files not to apply (comma-separated)
++                if (ProcessInfo.processInfo.environment["MPVKB_SKIP_PATCHES"] ?? "").split(separator: ",").contains(Substring(fileName)) {
++                    print("mpvkit-build: skipping patch \(fileName)")
++                    continue
++                }
+                 try! Utility.launch(path: "/usr/bin/git", arguments: ["apply", "\((patch + fileName).path)"], currentDirectoryURL: directoryURL)
+             }
+         }
+@@ -252,7 +257,10 @@
+         } else {
+             try configure(buildURL: buildURL, environ: environ, platform: platform, arch: arch)
+             try Utility.launch(path: "/usr/bin/make", arguments: ["-j8"], currentDirectoryURL: buildURL, environment: environ)
+-            try Utility.launch(path: "/usr/bin/make", arguments: ["-j8", "install"], currentDirectoryURL: buildURL, environment: environ)
++            // mpvkit-build: MPVKB_MAKE_INSTALL_ARGS (space-separated) are added to `make install`; FFmpeg's DATADIR=
++            // points at a configure-time path that doesn't exist, so the install puts its examples elsewhere.
++            let installArgs = (ProcessInfo.processInfo.environment["MPVKB_MAKE_INSTALL_ARGS"] ?? "").split(separator: " ").map(String.init)
++            try Utility.launch(path: "/usr/bin/make", arguments: ["-j8", "install"] + installArgs, currentDirectoryURL: buildURL, environment: environ)
+         }
+     }
+ 
+@@ -1111,11 +1119,7 @@
+             return [.arm64, .x86_64]  
+         case .macos:
+             // macos 不能用arm64，不然打包release包会报错，不能通过
+-            #if arch(x86_64)
+-            return [.x86_64, .arm64]
+-            #else
+-            return [.arm64, .x86_64]
+-            #endif
++            return [.arm64] // mpvkit-build: macOS arm64 only
+         case .maccatalyst:
+             return [.arm64, .x86_64]
+         }
+@@ -1237,6 +1241,9 @@
+         if self == .tvos || self == .tvsimulator {
+             cflags.append("-DHAVE_FORK=0")
+         }
++        // mpvkit-build: MPVKB_EXTRA_CFLAGS (space-separated) goes on every C, ObjC and asm compile
++        // (-ffile-prefix-map, -g0); the meson cross files and FFmpeg's CFLAGS both come from here.
++        cflags += (ProcessInfo.processInfo.environment["MPVKB_EXTRA_CFLAGS"] ?? "").split(separator: " ").map(String.init)
+         return cflags
+     }
+ 
+diff -ruN a/Sources/BuildScripts/XCFrameworkBuild/main.swift b/Sources/BuildScripts/XCFrameworkBuild/main.swift
+--- a/Sources/BuildScripts/XCFrameworkBuild/main.swift
++++ b/Sources/BuildScripts/XCFrameworkBuild/main.swift
+@@ -17,8 +17,8 @@
+     try BuildHarfbuzz().buildALL()
+     try BuildASS().buildALL()
+ 
+-    // libsmbclient
+-    try BuildSmbclient().buildALL()
++    // libsmbclient (GPL; only linked by MPVKit-GPL). mpvkit-build: not fetched for the LGPL build.
++    if BaseBuild.options.enableGPL { try BuildSmbclient().buildALL() }
+ 
+     // libbluray
+     try BuildBluray().buildALL()
+@@ -48,9 +48,9 @@
+     var version: String {
+         switch self {
+         case .libmpv:
+-            return "v0.41.0"
++            return ProcessInfo.processInfo.environment["MPVKB_MPV_REF"] ?? "master" // mpvkit-build: rung A master (commit recorded in BUILD.md), rung B v0.42.0
+         case .FFmpeg:
+-            return "n9.0.2"
++            return "n9.1" // mpvkit-build: as MPVKit PR #89
+         case .openssl:
+             return "3.3.5"
+         case .gnutls:
+@@ -76,7 +76,7 @@
+         case .lcms2:
+             return "2.17.0"
+         case .libplacebo:
+-            return "7.360.1"
++            return "7.401.0-mr962" // mpvkit-build: local build from libplacebo-build (MR 962 head 172aff82), unzipped into dist/libplacebo-7.401.0-mr962 beforehand
+         case .libdovi:
+             return "3.3.2"
+         case .vulkan:
+@@ -397,6 +397,20 @@
+             "-Dvapoursynth=disabled",
+             "-Drubberband=disabled",
+         ]
++        // mpvkit-build: mpv master autodetects the system libcurl and then serves http(s) through its own
++        // libcurl stream instead of FFmpeg's; MPVKB_NO_CURL keeps today's FFmpeg network path.
++        if ProcessInfo.processInfo.environment["MPVKB_NO_CURL"] != nil {
++            array.append("-Dlibcurl=disabled")
++        }
++        // mpvkit-build: no compile date in the binary, so two builds of the same inputs are identical.
++        if ProcessInfo.processInfo.environment["MPVKB_NO_BUILD_DATE"] != nil {
++            array.append("-Dbuild-date=false")
++        }
++        // mpvkit-build: MPVKB_MPV_SYSCONFDIR sets mpv's global config folder (MPV_CONFDIR) to a path outside the
++        // world-creatable build folder; libmpv only reads it when config=yes (mpv's default is no for libmpv).
++        if let sysconfdir = ProcessInfo.processInfo.environment["MPVKB_MPV_SYSCONFDIR"] {
++            array.append("-Dsysconfdir=\(sysconfdir)")
++        }
+         if BaseBuild.options.enableGPL {
+             array.append("-Dgpl=true")
+         } else {
+@@ -412,7 +426,9 @@
+             array.append("-Dcplayer=false")
+         }
+         if platform == .macos {
+-            array.append("-Dswift-flags=-sdk \(platform.isysroot) -target \(platform.deploymentTarget(arch))")
++            // mpvkit-build: MPVKB_EXTRA_SWIFTFLAGS (e.g. -file-prefix-map) goes on mpv's Swift compile too
++            let extraSwift = ProcessInfo.processInfo.environment["MPVKB_EXTRA_SWIFTFLAGS"].map { " " + $0 } ?? ""
++            array.append("-Dswift-flags=-sdk \(platform.isysroot) -target \(platform.deploymentTarget(arch))\(extraSwift)")
+             array.append("-Dcocoa=enabled")
+             array.append("-Dcoreaudio=enabled")
+             array.append("-Davfoundation=enabled")
+@@ -547,7 +563,10 @@
+         try FileManager.default.copyItem(at: buildURL + "config.h", to: prefix + "include/libavcodec/config.h")
+         try FileManager.default.copyItem(at: buildURL + "config.h", to: prefix + "include/libavformat/config.h")
+         try FileManager.default.copyItem(at: buildURL + "src/libavutil/getenv_utf8.h", to: prefix + "include/libavutil/getenv_utf8.h")
+-        try FileManager.default.copyItem(at: buildURL + "src/libavutil/libm.h", to: prefix + "include/libavutil/libm.h")
++        // mpvkit-build: FFmpeg n9.1 removed libavutil/libm.h (nothing includes it any more); copy it only if present.
++        if FileManager.default.fileExists(atPath: (buildURL + "src/libavutil/libm.h").path) {
++            try FileManager.default.copyItem(at: buildURL + "src/libavutil/libm.h", to: prefix + "include/libavutil/libm.h")
++        }
+         try FileManager.default.copyItem(at: buildURL + "src/libavutil/thread.h", to: prefix + "include/libavutil/thread.h")
+         try FileManager.default.copyItem(at: buildURL + "src/libavutil/intmath.h", to: prefix + "include/libavutil/intmath.h")
+         try FileManager.default.copyItem(at: buildURL + "src/libavutil/mem_internal.h", to: prefix + "include/libavutil/mem_internal.h")
+@@ -584,6 +603,16 @@
+             arguments.append("--enable-gpl")
+         }
+         // arguments += Build.ffmpegConfiguers
++        // mpvkit-build: FFmpeg n9.1 autodetects the system libcurl (a libcurl protocol, off unless prefer_libcurl);
++        // MPVKB_NO_CURL leaves it out, so no new system library is linked.
++        if ProcessInfo.processInfo.environment["MPVKB_NO_CURL"] != nil {
++            arguments.append("--disable-libcurl")
++        }
++        // mpvkit-build: MPVKB_FFMPEG_DATADIR sets FFMPEG_DATADIR (read only by the ffmpeg programs, which aren't built)
++        // to a path outside the world-creatable build folder.
++        if let datadir = ProcessInfo.processInfo.environment["MPVKB_FFMPEG_DATADIR"] {
++            arguments.append("--datadir=\(datadir)")
++        }
+         arguments.append("--disable-large-tests")
+         arguments.append("--ignore-tests=TESTS")
+         arguments.append("--arch=\(arch.cpuFamily)")
+@@ -601,9 +630,16 @@
+             arguments.append("--enable-neon")
+             arguments.append("--enable-asm")
+         }
+-        if platform == .macos, arch.executable {
++        if platform == .macos, arch.executable, ProcessInfo.processInfo.environment["MPVKB_NO_FFPLAY"] == nil {
+             arguments.append("--enable-ffplay")
+             arguments.append("--enable-sdl2")
++            arguments.append("--enable-decoder=rawvideo")
++            arguments.append("--enable-filter=color")
++            arguments.append("--enable-filter=lut")
++            arguments.append("--enable-filter=testsrc")
++        } else if platform == .macos, arch.executable {
++            // mpvkit-build: no ffplay (needs Homebrew SDL2; programs are never shipped), same library components as above
++            arguments.append("--disable-programs")
+             arguments.append("--enable-decoder=rawvideo")
+             arguments.append("--enable-filter=color")
+             arguments.append("--enable-filter=lut")

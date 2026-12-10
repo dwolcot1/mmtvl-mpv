@@ -1,0 +1,15 @@
+# Build tools for MPVKit-local (M17 step 1.1), pinned by SHA-256 from PyPI (2026-12-05).
+# Files kept: the sdist, pure-Python wheels, and macOS arm64/universal2 wheels for CPython 3.12.
+# uv pip install --python tools/venv/bin/python --require-hashes -r requirements-build-tools.txt
+meson==1.9.1 \
+    --hash=sha256:f824ab770c041a202f532f69e114c971918ed2daff7ea56583d80642564598d0 \
+    --hash=sha256:4e076606f2afff7881d195574bddcd8d89286f35a17b4977a216f535dc0c74ac
+cmake==3.31.6 \
+    --hash=sha256:da9d4fd9abd571fd016ddb27da0428b10277010b23bb21e3678f8b9e96e1686e \
+    --hash=sha256:8edddfbf367fa1bcf4b9f3064470bc0e1022f70609c0cf69c863961897826205
+jinja2==3.1.6 \
+    --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67 \
+    --hash=sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d
+markupsafe==3.0.4 \
+    --hash=sha256:0930db9bdc62d22944e10b066448bb65dc9abe9112880c7cab8da54db4284d5f \
+    --hash=sha256:2e9ad7dd851bf45fab9f75cbff4cb493fee9979e8d8c7c9c3ee119022518edd6

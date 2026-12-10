@@ -1,0 +1,13 @@
+#!/bin/bash
+# Shim (mpvkit-build): Homebrew's pkgconf, but with Homebrew's own .pc directories removed, so no
+# library of this Mac's Homebrew is found by FFmpeg's or mpv's configure. Only the build's thin dirs
+# (and the SDK's /usr/lib/pkgconfig) remain.
+# Homebrew's os/mac/pkgconfig/<macOS> holds .pc files for macOS's own SDK libraries (zlib, libxml-2.0, expat, ...); kept.
+SYSPC="$(ls -d /opt/homebrew/Library/Homebrew/os/mac/pkgconfig/* 2>/dev/null | sort -V | tail -1)"
+if [ "$*" = "--variable pc_path pkg-config" ]; then echo "/usr/lib/pkgconfig:$SYSPC"; exit 0; fi
+clean=""
+IFS=':' read -ra parts <<< "${PKG_CONFIG_LIBDIR:-}"
+for p in "${parts[@]}"; do case "$p" in /opt/homebrew/Library/Homebrew/os/mac/pkgconfig/*) clean="${clean:+$clean:}$p";; /opt/homebrew/*|/usr/local/*|"") ;; *) clean="${clean:+$clean:}$p";; esac; done
+export PKG_CONFIG_LIBDIR="${clean:-/usr/lib/pkgconfig}"
+unset PKG_CONFIG_PATH
+exec /opt/homebrew/bin/pkg-config "$@"

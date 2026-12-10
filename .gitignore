@@ -1,0 +1,6 @@
+# Release assets (uploaded to the GitHub release, never committed)
+/dist/
+# SwiftPM
+/.build/
+/.swiftpm/
+.DS_Store

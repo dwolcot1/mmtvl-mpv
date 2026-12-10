@@ -1,0 +1,20 @@
+#!/bin/bash
+# Stand-in (mmtvl-mpv): wget [-q] -O <file> <url>. Never touches the network.
+# build.sh downloaded every allowed file into $MPVKB_WORK/downloads/ and checked its SHA-256 first;
+# downloads/index.txt maps each URL to that file. Any other URL fails the build.
+# MPVKit's scripts also fetch "<name>.xcframework.checksum.txt" files only to write an unused
+# Package.swift of their own; those get a placeholder.
+out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -q) shift;; -O) out="$2"; shift 2;; *) url="$1"; shift;; esac; done
+W="${MPVKB_WORK:-/private/tmp/mmtvl-mpv-build}"
+echo "$url -> $(basename "$out")" >> "$W/logs/wget-requests.log"
+case "$url" in
+  *.xcframework.checksum.txt) echo "0000000000000000000000000000000000000000000000000000000000000000" > "$out"; exit 0;;
+esac
+file=$(awk -v u="$url" '$1 == u { print $2 }' "$W/downloads/index.txt")
+if [ -z "$file" ] || [ ! -f "$W/downloads/$file" ]; then
+  echo "wget stand-in: refused, not a pinned download: $url" >&2
+  echo "REFUSED $url" >> "$W/logs/wget-requests.log"
+  exit 1
+fi
+exec /bin/cp "$W/downloads/$file" "$out"

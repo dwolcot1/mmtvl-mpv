@@ -1,0 +1,5 @@
+#!/bin/bash
+# Stand-in (mmtvl-mpv): the build scripts may not install system-wide software. Record and fail.
+echo "BLOCKED: brew $*" >> "${MPVKB_WORK:-/private/tmp/mmtvl-mpv-build}/logs/brew-blocked.log"
+echo "brew is blocked in this build (stand-in): brew $*" >&2
+exit 1

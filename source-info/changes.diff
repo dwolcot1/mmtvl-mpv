@@ -1,0 +1,704 @@
+# changes.diff: every change to upstream source in the v0.43.0-dev.1 binaries of mmtvl-mpv.
+# Each section names the component, its upstream commit, and the patch as applied (git apply -p1).
+
+#### mpv fada47d1580c5a3dce64c19ddeb5393b1757cd24: MPVKit patch 0001-player-add-moltenvk-context.patch
+diff --git forkSrcPrefix/meson.build forkDstPrefix/meson.build
+index 7572769e0e6f280391668c6797d67e37e2dea30f..e6109987a3d38025a5eede04441c03ee23413255 100644
+--- forkSrcPrefix/meson.build
++++ forkDstPrefix/meson.build
+@@ -1315,6 +1315,17 @@ if features['vulkan'] and features['x11']
+      sources += files('video/out/vulkan/context_xlib.c')
+ endif
+ 
++if host_machine.system() == 'darwin'
++    moltenvk = get_option('moltenvk').require(
++        features['vulkan'],
++        error_message: 'vulkan or moltenvk header could not be found!',
++    )
++    features += {'moltenvk': moltenvk.allowed()}
++    if features['vulkan'] and features['moltenvk']
++        sources += files('video/out/vulkan/context_moltenvk.m')
++    endif
++endif
++
+ features += {'vk-khr-display': vulkan.type_name() == 'internal' or
+                                cc.has_function('vkCreateDisplayPlaneSurfaceKHR', prefix: '#include <vulkan/vulkan_core.h>',
+                                                dependencies: [vulkan])}
+diff --git forkSrcPrefix/video/out/gpu/context.c forkDstPrefix/video/out/gpu/context.c
+index 75dd804005ba3a1e36375b47dcc9d9bb756ab867..299841cb256372a04c3d1603f856695ce246ec01 100644
+--- forkSrcPrefix/video/out/gpu/context.c
++++ forkDstPrefix/video/out/gpu/context.c
+@@ -50,6 +50,7 @@ extern const struct ra_ctx_fns ra_ctx_vulkan_xlib;
+ extern const struct ra_ctx_fns ra_ctx_vulkan_android;
+ extern const struct ra_ctx_fns ra_ctx_vulkan_display;
+ extern const struct ra_ctx_fns ra_ctx_vulkan_mac;
++extern const struct ra_ctx_fns ra_ctx_vulkan_moltenvk;
+ 
+ /* Direct3D 11 */
+ extern const struct ra_ctx_fns ra_ctx_d3d11;
+@@ -93,6 +94,9 @@ static const struct ra_ctx_fns *contexts[] = {
+ #if HAVE_X11
+     &ra_ctx_vulkan_xlib,
+ #endif
++#if HAVE_MOLTENVK
++     &ra_ctx_vulkan_moltenvk,
++#endif
+ #if HAVE_COCOA && HAVE_SWIFT
+     &ra_ctx_vulkan_mac,
+ #endif
+diff --git forkSrcPrefix/video/out/vulkan/common.h forkDstPrefix/video/out/vulkan/common.h
+index e75cb228f8d99462ccecf7780098ea97ae7cfe02..afc17284773204563f4c90b4860758e61068d460 100644
+--- forkSrcPrefix/video/out/vulkan/common.h
++++ forkDstPrefix/video/out/vulkan/common.h
+@@ -22,6 +22,9 @@
+ #if HAVE_WIN32_DESKTOP
+ #define VK_USE_PLATFORM_WIN32_KHR
+ #endif
++#if HAVE_MOLTENVK
++#include <MoltenVK/mvk_vulkan.h>
++#endif
+ #if HAVE_COCOA
+ #define VK_USE_PLATFORM_METAL_EXT
+ #endif
+diff --git forkSrcPrefix/video/out/vulkan/context_moltenvk.m forkDstPrefix/video/out/vulkan/context_moltenvk.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..445b907f795b24b8df80389394d4ae7b3f94c6e5
+--- /dev/null
++++ forkDstPrefix/video/out/vulkan/context_moltenvk.m
+@@ -0,0 +1,96 @@
++/*
++ * This file is part of mpv.
++ *
++ * mpv is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * mpv is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <CoreGraphics/CoreGraphics.h>
++#include <QuartzCore/CAMetalLayer.h>
++#include <MoltenVK/mvk_vulkan.h>
++
++#include "common.h"
++#include "context.h"
++#include "utils.h"
++
++struct priv {
++    struct mpvk_ctx vk;
++    CAMetalLayer *layer;
++};
++
++static void moltenvk_uninit(struct ra_ctx *ctx)
++{
++    struct priv *p = ctx->priv;
++    ra_vk_ctx_uninit(ctx);
++    mpvk_uninit(&p->vk);
++}
++
++static bool moltenvk_init(struct ra_ctx *ctx)
++{
++    struct priv *p = ctx->priv = talloc_zero(ctx, struct priv);
++    struct mpvk_ctx *vk = &p->vk;
++    int msgl = ctx->opts.probing ? MSGL_V : MSGL_ERR;
++
++    if (ctx->vo->opts->WinID == -1) {
++        MP_MSG(ctx, msgl, "WinID missing\n");
++        goto fail;
++    }
++
++    if (!mpvk_init(vk, ctx, VK_EXT_METAL_SURFACE_EXTENSION_NAME))
++        goto fail;
++
++    p->layer = (__bridge CAMetalLayer *)(intptr_t)ctx->vo->opts->WinID;
++    VkMetalSurfaceCreateInfoEXT info = {
++         .sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT,
++         .pLayer = p->layer,
++    };
++
++    struct ra_ctx_params params = {0};
++
++    VkInstance inst = vk->vkinst->instance;
++    VkResult res = vkCreateMetalSurfaceEXT(inst, &info, NULL, &vk->surface);
++    if (res != VK_SUCCESS) {
++        MP_MSG(ctx, msgl, "Failed creating MoltenVK surface\n");
++        goto fail;
++    }
++
++    if (!ra_vk_ctx_init(ctx, vk, params, VK_PRESENT_MODE_FIFO_KHR))
++        goto fail;
++
++    return true;
++fail:
++    moltenvk_uninit(ctx);
++    return false;
++}
++
++static bool moltenvk_reconfig(struct ra_ctx *ctx)
++{
++    struct priv *p = ctx->priv;
++    CGSize s = p->layer.drawableSize;
++    ra_vk_ctx_resize(ctx, s.width, s.height);
++    return true;
++}
++
++static int moltenvk_control(struct ra_ctx *ctx, int *events, int request, void *arg)
++{
++    return VO_NOTIMPL;
++}
++
++const struct ra_ctx_fns ra_ctx_vulkan_moltenvk = {
++    .type           = "vulkan",
++    .name           = "moltenvk",
++    .reconfig       = moltenvk_reconfig,
++    .control        = moltenvk_control,
++    .init           = moltenvk_init,
++    .uninit         = moltenvk_uninit,
++};
+diff --git forkSrcPrefix/meson.options forkDstPrefix/meson.options
+index dae0a333ef71b75a6bb36a236de7feebd99bda40..6ed28af20a09501b4997ca81e86bb198e75327fd 100644
+--- forkSrcPrefix/meson.options
++++ forkDstPrefix/meson.options
+@@ -101,6 +101,7 @@ option('gl-dxinterop-d3d9', type: 'feature', value: 'auto', description: 'OpenGL
+ option('ios-gl', type: 'feature', value: 'auto', description: 'iOS OpenGL ES interop support')
+ option('videotoolbox-gl', type: 'feature', value: 'auto', description: 'Videotoolbox with OpenGL')
+ option('videotoolbox-pl', type: 'feature', value: 'auto', description: 'Videotoolbox with libplacebo')
++option('moltenvk', type: 'feature', value: 'auto', description: 'Moltenvk context')
+ 
+ # macOS features
+ option('macos-10-15-4-features', type: 'feature', value: 'auto', description: 'macOS 10.15.4 SDK Features')
+
+#### mpv: MPVKit patch 0002-revert-build-static.patch
+diff --git forkSrcPrefix/osdep/mac/meson.build forkDstPrefix/osdep/mac/meson.build
+index 16605288419c54cb9d89680a6fafd6a2f315487e..a154dea05ea77243f760a05067ead7f32623b991 100644
+--- forkSrcPrefix/osdep/mac/meson.build
++++ forkDstPrefix/osdep/mac/meson.build
+@@ -6,12 +6,12 @@ swift_flags = ['-c', '-emit-library', '-static', '-sdk', macos_sdk_path,
+                '-emit-objc-header', '-parse-as-library']
+ 
+ # fallback to old swift frontend build
+-if swift_ver.version_compare('<5.8')
++#if swift_ver.version_compare('<5.8')
+     message('Falling back to old swift frontend build')
+     swift_prog = find_program(run_command(xcrun, '-find', 'swift', check: true).stdout().strip())
+     swift_flags = ['-frontend', '-c', '-sdk', macos_sdk_path,
+                    '-enable-objc-interop', '-emit-objc-header', '-parse-as-library']
+-endif
++#endif
+ 
+ if swift_ver.version_compare('>=6.0')
+     swift_flags += ['-swift-version', '5']
+
+#### mpv: mmtvl-mpv version string (patches/mpv-version.diff)
+diff --git a/MPV_VERSION b/MPV_VERSION
+--- a/MPV_VERSION
++++ b/MPV_VERSION
+@@ -1 +1 @@
+-0.42.0-UNKNOWN
++0.42.0-dev-gfada47d15-mmtvl
+
+#### FFmpeg n9.1 74e4393595cf2b5857f0da925c4e0dd74ea306e5: the edit MPVKit's build script makes (BuildFFMPEG, main.swift)
+--- a/libavcodec/videotoolbox.c
++++ b/libavcodec/videotoolbox.c
+@@ -820,9 +820,9 @@
+     CFDictionarySetValue(buffer_attributes, kCVPixelBufferWidthKey, w);
+     CFDictionarySetValue(buffer_attributes, kCVPixelBufferHeightKey, h);
+ #if TARGET_OS_IPHONE
+-    CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue);
++    CFDictionarySetValue(buffer_attributes, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
+ #else
+-    CFDictionarySetValue(buffer_attributes, kCVPixelBufferIOSurfaceOpenGLTextureCompatibilityKey, kCFBooleanTrue);
++    CFDictionarySetValue(buffer_attributes, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
+ #endif
+ 
+     CFRelease(io_surface_properties);
+
+#### libplacebo: master bfdb8dec5 plus merge request 962 (commit 40abacda59419ceeb237e37e12806c1f441ec16f)
+diff --git a/src/shaders.c b/src/shaders.c
+index 824c51799..cdce613bb 100644
+--- a/src/shaders.c
++++ b/src/shaders.c
+@@ -579,6 +579,17 @@ ident_t sh_bind(pl_shader sh, pl_tex tex,
+     return itex;
+ }
+ 
++ident_t sh_tex_size(pl_shader sh, ident_t tex, enum pl_sampler_type type)
++{
++    ident_t size = sh_fresh(sh, "tex_size");
++    if (type == PL_SAMPLER_RECT) {
++        GLSLH("#define "$" vec2(1.0) \n", size);
++    } else {
++        GLSLH("#define "$" vec2(textureSize("$", 0)) \n", size, tex);
++    }
++    return size;
++}
++
+ bool sh_buf_desc_append(void *alloc, pl_gpu gpu,
+                         struct pl_shader_desc *buf_desc,
+                         struct pl_var_layout *out_layout,
+@@ -1221,7 +1232,7 @@ ident_t sh_block_ssd(pl_shader sh, int bw, int bh, uint8_t comp, ident_t tex,
+     return fn;
+ }
+ 
+-ident_t sh_bicubic(pl_shader sh, ident_t tex, ident_t pt, float B)
++ident_t sh_bicubic(pl_shader sh, ident_t tex, ident_t size, ident_t pt, float B)
+ {
+     ident_t fn = sh_fresh(sh, "bicubic");
+ 
+@@ -1235,7 +1246,7 @@ ident_t sh_bicubic(pl_shader sh, ident_t tex, ident_t pt, float B)
+     const float k1 = ${const float: 1 - B / 3};     \
+     const float k2 = ${const float: 2 * B - 3};     \
+     const float k3 = ${const float: 2 - 1.5f * B};  \
+-    vec2 size = vec2(textureSize($tex, 0));         \
++    vec2 size = $size;                              \
+     vec2 f  = fract(pos * size + vec2(0.5));        \
+     vec2 f2 = f * f;                                \
+     vec2 f3 = f2 * f;                               \
+diff --git a/src/shaders.h b/src/shaders.h
+index eaaf5d0b1..8a857b5ca 100644
+--- a/src/shaders.h
++++ b/src/shaders.h
+@@ -204,6 +204,11 @@ ident_t sh_bind(pl_shader sh, pl_tex tex,
+                 const char *name, const pl_rect2df *rect,
+                 ident_t *out_pos, ident_t *out_pt);
+ 
++// Returns a vec2 holding the size of the bound texture `tex` in units of its
++// sampling coordinates. This is the size in texels, except for rectangle
++// samplers, which take texel coordinates and thus have a size of 1.0.
++ident_t sh_tex_size(pl_shader sh, ident_t tex, enum pl_sampler_type type);
++
+ // Incrementally build up a buffer by adding new variable elements to the
+ // buffer, resizing buf.buffer_vars if necessary. Returns whether or not the
+ // variable could be successfully added (which may fail if you try exceeding
+@@ -345,10 +350,10 @@ ident_t sh_tex_quad(pl_shader sh, uint8_t comps, ident_t tex,
+ ident_t sh_block_ssd(pl_shader sh, int bw, int bh, uint8_t comp, ident_t tex,
+                      const struct pl_tex_params *tpars);
+ 
+-// Defines a function `vec4 fn(vec2 pos)` sampling `tex` (with texels of the
+-// size `pt`, bound with linear sampling) with a cubic B-spline, and returns
+-// its name.
+-ident_t sh_bicubic(pl_shader sh, ident_t tex, ident_t pt, float B);
++// Defines a function `vec4 fn(vec2 pos)` sampling `tex` (with the size `size`
++// from `sh_tex_size` and texels of the size `pt`, bound with linear sampling)
++// with a cubic B-spline, and returns its name.
++ident_t sh_bicubic(pl_shader sh, ident_t tex, ident_t size, ident_t pt, float B);
+ 
+ // Like `pl_shader_dither` and `pl_shader_error_diffusion`, but quantizing to
+ // `steps` steps per unit instead of 2^new_depth - 1
+diff --git a/src/shaders/custom_mpv.c b/src/shaders/custom_mpv.c
+index fde6dcdae..01d6995f8 100644
+--- a/src/shaders/custom_mpv.c
++++ b/src/shaders/custom_mpv.c
+@@ -1153,7 +1153,8 @@ static bool bind_pass_tex(pl_shader sh, pl_str name,
+     GLSLH("#define %.*s_raw "$" \n", PL_STR_FMT(name), id);
+     GLSLH("#define %.*s_pos "$" \n", PL_STR_FMT(name), pos);
+     GLSLH("#define %.*s_map "$"_map \n", PL_STR_FMT(name), pos);
+-    GLSLH("#define %.*s_size vec2(textureSize("$", 0)) \n", PL_STR_FMT(name), id);
++    GLSLH("#define %.*s_size "$" \n", PL_STR_FMT(name),
++          sh_tex_size(sh, id, ptex->tex->sampler_type));
+     GLSLH("#define %.*s_pt "$" \n", PL_STR_FMT(name), pt);
+ 
+     float off[2] = { ptex->rect.x0, ptex->rect.y0 };
+diff --git a/src/shaders/sampling.c b/src/shaders/sampling.c
+index 4886b461d..8dab05715 100644
+--- a/src/shaders/sampling.c
++++ b/src/shaders/sampling.c
+@@ -43,7 +43,7 @@ enum filter {
+ 
+ // Helper function to compute the src/dst sizes and upscaling ratios
+ static bool setup_src(pl_shader sh, const struct pl_sample_src *src,
+-                      ident_t *src_tex, ident_t *pos, ident_t *pt,
++                      ident_t *src_tex, ident_t *pos, ident_t *size, ident_t *pt,
+                       float *ratio_x, float *ratio_y, uint8_t *comp_mask,
+                       float *scale, bool resizeable,
+                       enum filter filter)
+@@ -177,6 +177,11 @@ static bool setup_src(pl_shader sh, const struct pl_sample_src *src,
+               *src_tex, *pos);
+     }
+ 
++    if (size) {
++        enum pl_sampler_type type = src->tex ? src->tex->sampler_type : src->sampler;
++        *size = sh_tex_size(sh, *src_tex, type);
++    }
++
+     return true;
+ }
+ 
+@@ -186,7 +191,7 @@ void pl_shader_deband(pl_shader sh, const struct pl_sample_src *src,
+     float scale;
+     ident_t tex, pos, pt;
+     uint8_t mask;
+-    if (!setup_src(sh, src, &tex, &pos, &pt, NULL, NULL, &mask, &scale, false, NEAREST))
++    if (!setup_src(sh, src, &tex, &pos, NULL, &pt, NULL, NULL, &mask, &scale, false, NEAREST))
+         return;
+ 
+     params = PL_DEF(params, &pl_deband_default_params);
+@@ -278,7 +283,7 @@ bool pl_shader_sample_direct(pl_shader sh, const struct pl_sample_src *src)
+ {
+     float scale;
+     ident_t tex, pos;
+-    if (!setup_src(sh, src, &tex, &pos, NULL, NULL, NULL, NULL, &scale, true, BEST))
++    if (!setup_src(sh, src, &tex, &pos, NULL, NULL, NULL, NULL, NULL, &scale, true, BEST))
+         return false;
+ 
+     GLSL("// pl_shader_sample_direct                                  \n"
+@@ -291,7 +296,7 @@ bool pl_shader_sample_nearest(pl_shader sh, const struct pl_sample_src *src)
+ {
+     float scale;
+     ident_t tex, pos;
+-    if (!setup_src(sh, src, &tex, &pos,  NULL, NULL, NULL, NULL, &scale, true, NEAREST))
++    if (!setup_src(sh, src, &tex, &pos, NULL, NULL, NULL, NULL, NULL, &scale, true, NEAREST))
+         return false;
+ 
+     sh_describe(sh, "nearest");
+@@ -305,7 +310,7 @@ bool pl_shader_sample_bilinear(pl_shader sh, const struct pl_sample_src *src)
+ {
+     float scale;
+     ident_t tex, pos;
+-    if (!setup_src(sh, src, &tex, &pos, NULL, NULL, NULL, NULL, &scale, true, LINEAR))
++    if (!setup_src(sh, src, &tex, &pos, NULL, NULL, NULL, NULL, NULL, &scale, true, LINEAR))
+         return false;
+ 
+     sh_describe(sh, "bilinear");
+@@ -317,9 +322,9 @@ bool pl_shader_sample_bilinear(pl_shader sh, const struct pl_sample_src *src)
+ 
+ bool pl_shader_sample_bicubic(pl_shader sh, const struct pl_sample_src *src)
+ {
+-    ident_t tex, pos, pt;
++    ident_t tex, pos, size, pt;
+     float rx, ry, scale;
+-    if (!setup_src(sh, src, &tex, &pos, &pt, &rx, &ry, NULL, &scale, true, LINEAR))
++    if (!setup_src(sh, src, &tex, &pos, &size, &pt, &rx, &ry, NULL, &scale, true, LINEAR))
+         return false;
+ 
+     if (rx < 1 || ry < 1) {
+@@ -327,7 +332,7 @@ bool pl_shader_sample_bicubic(pl_shader sh, const struct pl_sample_src *src)
+                  "will most likely result in nasty aliasing!");
+     }
+ 
+-    ident_t fn = sh_bicubic(sh, tex, pt, 1.0f);
++    ident_t fn = sh_bicubic(sh, tex, size, pt, 1.0f);
+     sh_describe(sh, "bicubic");
+ #pragma GLSL vec4 color = ${float:scale} * $fn($pos);
+ 
+@@ -336,9 +341,9 @@ bool pl_shader_sample_bicubic(pl_shader sh, const struct pl_sample_src *src)
+ 
+ bool pl_shader_sample_hermite(pl_shader sh, const struct pl_sample_src *src)
+ {
+-    ident_t tex, pos, pt;
++    ident_t tex, pos, size, pt;
+     float rx, ry, scale;
+-    if (!setup_src(sh, src, &tex, &pos, &pt, &rx, &ry, NULL, &scale, true, LINEAR))
++    if (!setup_src(sh, src, &tex, &pos, &size, &pt, &rx, &ry, NULL, &scale, true, LINEAR))
+         return false;
+ 
+     if (rx < 1 || ry < 1) {
+@@ -351,7 +356,7 @@ bool pl_shader_sample_hermite(pl_shader sh, const struct pl_sample_src *src)
+     vec4 color;                                          \
+     {                                                    \
+     vec2 pos  = $pos;                                    \
+-    vec2 size = vec2(textureSize($tex, 0));              \
++    vec2 size = $size;                                   \
+     vec2 frac = fract(pos * size + vec2(0.5));           \
+     pos += $pt * (smoothstep(0.0, 1.0, frac) - frac);    \
+     color = ${float:scale} * textureLod($tex, pos, 0.0); \
+@@ -362,9 +367,9 @@ bool pl_shader_sample_hermite(pl_shader sh, const struct pl_sample_src *src)
+ 
+ bool pl_shader_sample_gaussian(pl_shader sh, const struct pl_sample_src *src)
+ {
+-    ident_t tex, pos, pt;
++    ident_t tex, pos, size, pt;
+     float rx, ry, scale;
+-    if (!setup_src(sh, src, &tex, &pos, &pt, &rx, &ry, NULL, &scale, true, LINEAR))
++    if (!setup_src(sh, src, &tex, &pos, &size, &pt, &rx, &ry, NULL, &scale, true, LINEAR))
+         return false;
+ 
+     if (rx < 1 || ry < 1) {
+@@ -377,7 +382,7 @@ bool pl_shader_sample_gaussian(pl_shader sh, const struct pl_sample_src *src)
+     vec4 color;                                     \
+     {                                               \
+     vec2 pos  = $pos;                               \
+-    vec2 size = vec2(textureSize($tex, 0));         \
++    vec2 size = $size;                              \
+     vec2 off  = -fract(pos * size + vec2(0.5));     \
+     vec2 off2 = -2.0 * off * off;                   \
+     /* compute gaussian weights */                  \
+@@ -407,9 +412,9 @@ bool pl_shader_sample_gaussian(pl_shader sh, const struct pl_sample_src *src)
+ bool pl_shader_sample_oversample(pl_shader sh, const struct pl_sample_src *src,
+                                  float threshold)
+ {
+-    ident_t tex, pos, pt;
++    ident_t tex, pos, size, pt;
+     float rx, ry, scale;
+-    if (!setup_src(sh, src, &tex, &pos, &pt, &rx, &ry, NULL, &scale, true, LINEAR))
++    if (!setup_src(sh, src, &tex, &pos, &size, &pt, &rx, &ry, NULL, &scale, true, LINEAR))
+         return false;
+ 
+     threshold = PL_CLAMP(threshold, 0.0f, 0.5f);
+@@ -418,7 +423,7 @@ bool pl_shader_sample_oversample(pl_shader sh, const struct pl_sample_src *src,
+     vec4 color;                                          \
+     {                                                    \
+     vec2 pos = $pos;                                     \
+-    vec2 size = vec2(textureSize($tex, 0));              \
++    vec2 size = $size;                                   \
+     /* Round the position to the nearest pixel */        \
+     vec2 fcoord = fract(pos * size - vec2(0.5));         \
+     float rx = ${dynamic float:rx};                      \
+@@ -566,8 +571,9 @@ bool pl_shader_sample_polar(pl_shader sh, const struct pl_sample_src *src,
+ 
+     uint8_t cmask;
+     float rx, ry, scalef;
+-    ident_t src_tex, pos, pt, scale;
+-    if (!setup_src(sh, src, &src_tex, &pos, &pt, &rx, &ry, &cmask, &scalef, false, FASTEST))
++    ident_t src_tex, pos, size, pt, scale;
++    if (!setup_src(sh, src, &src_tex, &pos, &size, &pt, &rx, &ry, &cmask, &scalef,
++                   false, FASTEST))
+         return false;
+ 
+     struct sh_sampler_obj *obj;
+@@ -606,7 +612,7 @@ bool pl_shader_sample_polar(pl_shader sh, const struct pl_sample_src *src,
+          "vec4 color = vec4(0.0);                       \n"
+          "{                                             \n"
+          "vec2 pos = "$", pt = "$";                     \n"
+-         "vec2 size = vec2(textureSize("$", 0));        \n"
++         "vec2 size = "$";                              \n"
+          "vec2 fcoord = fract(pos * size - vec2(0.5));  \n"
+          "vec2 base = pos - pt * fcoord;                \n"
+          "vec2 center = base + pt * vec2(0.5);          \n"
+@@ -614,7 +620,7 @@ bool pl_shader_sample_polar(pl_shader sh, const struct pl_sample_src *src,
+          "float w, d, wsum = 0.0;                       \n"
+          "int idx;                                      \n"
+          "vec4 c;                                       \n",
+-         pos, pt, src_tex);
++         pos, pt, size);
+ 
+     bool use_ar = cfg.antiring > 0;
+     if (use_ar) {
+@@ -932,8 +938,8 @@ bool pl_shader_sample_ortho2(pl_shader sh, const struct pl_sample_src *src,
+ 
+     uint8_t comps;
+     float ratio[SEP_PASSES], scale;
+-    ident_t src_tex, pos, pt;
+-    if (!setup_src(sh, src, &src_tex, &pos, &pt,
++    ident_t src_tex, pos, size, pt;
++    if (!setup_src(sh, src, &src_tex, &pos, &size, &pt,
+                    &ratio[SEP_HORIZ], &ratio[SEP_VERT],
+                    &comps, &scale, false, LINEAR))
+         return false;
+@@ -1037,7 +1043,7 @@ bool pl_shader_sample_ortho2(pl_shader sh, const struct pl_sample_src *src,
+     vec4 color = vec4(0.0, 0.0, 0.0, 1.0);                                      \
+     {                                                                           \
+     vec2 pos = $pos, pt = $pt;                                                  \
+-    vec2 size = vec2(textureSize($src_tex, 0));                                 \
++    vec2 size = $size;                                                          \
+     vec2 dir = vec2(${const float:dir[pass][0]}, ${const float: dir[pass][1]}); \
+     pt *= dir;                                                                  \
+     vec2 fcoord2 = fract(pos * size - vec2(0.5));                               \
+@@ -1152,8 +1158,10 @@ void pl_shader_distort(pl_shader sh, pl_tex src_tex, int out_w, int out_h,
+     });
+ 
+     ident_t bicubic = NULL_IDENT;
+-    if (params->bicubic)
+-        bicubic = sh_bicubic(sh, tex, pt, 1.0f);
++    if (params->bicubic) {
++        ident_t size = sh_tex_size(sh, tex, src_tex->sampler_type);
++        bicubic = sh_bicubic(sh, tex, size, pt, 1.0f);
++    }
+ 
+     sh_describe(sh, "distortion");
+ #pragma GLSL /* pl_shader_sample_distort */                 \
+
+#### libplacebo: merge request 962 (commit 172aff8282f33867aeceb49ba7c68945566210b4, the source built)
+diff --git a/src/shaders.c b/src/shaders.c
+index cdce613bb..88367d722 100644
+--- a/src/shaders.c
++++ b/src/shaders.c
+@@ -590,6 +590,17 @@ ident_t sh_tex_size(pl_shader sh, ident_t tex, enum pl_sampler_type type)
+     return size;
+ }
+ 
++ident_t sh_tex_fetch(pl_shader sh, ident_t tex, enum pl_sampler_type type)
++{
++    ident_t fetch = sh_fresh(sh, "tex_fetch");
++    if (type == PL_SAMPLER_RECT) {
++        GLSLH("#define "$"(pos) texelFetch("$", pos) \n", fetch, tex);
++    } else {
++        GLSLH("#define "$"(pos) texelFetch("$", pos, 0) \n", fetch, tex);
++    }
++    return fetch;
++}
++
+ bool sh_buf_desc_append(void *alloc, pl_gpu gpu,
+                         struct pl_shader_desc *buf_desc,
+                         struct pl_var_layout *out_layout,
+diff --git a/src/shaders.h b/src/shaders.h
+index 8a857b5ca..2c972fb34 100644
+--- a/src/shaders.h
++++ b/src/shaders.h
+@@ -209,6 +209,11 @@ ident_t sh_bind(pl_shader sh, pl_tex tex,
+ // samplers, which take texel coordinates and thus have a size of 1.0.
+ ident_t sh_tex_size(pl_shader sh, ident_t tex, enum pl_sampler_type type);
+ 
++// Returns a function-like macro `fetch(pos)` that loads the texel at the
++// integer coordinates `pos` of the bound texture `tex` with texelFetch(),
++// which takes no LOD for rectangle samplers.
++ident_t sh_tex_fetch(pl_shader sh, ident_t tex, enum pl_sampler_type type);
++
+ // Incrementally build up a buffer by adding new variable elements to the
+ // buffer, resizing buf.buffer_vars if necessary. Returns whether or not the
+ // variable could be successfully added (which may fail if you try exceeding
+diff --git a/src/shaders/film_grain_av1.c b/src/shaders/film_grain_av1.c
+index d3bca81f9..308c70adb 100644
+--- a/src/shaders/film_grain_av1.c
++++ b/src/shaders/film_grain_av1.c
+@@ -889,8 +889,8 @@ bool pl_shader_fg_av1(pl_shader sh, pl_shader_obj *grain_state,
+     });
+ 
+     ident_t tex_scale = SH_FLOAT(scale.texture_scale);
+-    GLSL("color = vec4("$") * texelFetch("$", ivec2(global_id), 0); \n",
+-         tex_scale, tex);
++    GLSL("color = vec4("$") * "$"(ivec2(global_id)); \n",
++         tex_scale, sh_tex_fetch(sh, tex, params->tex->sampler_type));
+ 
+     // If we need access to the external luma plane, load it now
+     if (tex_is_cb || tex_is_cr) {
+@@ -915,11 +915,11 @@ bool pl_shader_fg_av1(pl_shader sh, pl_shader_obj *grain_state,
+             });
+ 
+             GLSL("pos = global_id * uvec2(%du, %du);                    \n"
+-                 "averageLuma = texelFetch("$", ivec2(pos), 0)["$"];    \n"
++                 "averageLuma = "$"(ivec2(pos))["$"];                   \n"
+                  "averageLuma *= "$";                                   \n",
+                  1 << sub_x, 1 << sub_y,
+-                 luma, SH_INT(params->luma_comp),
+-                 tex_scale);
++                 sh_tex_fetch(sh, luma, params->luma_tex->sampler_type),
++                 SH_INT(params->luma_comp), tex_scale);
+         }
+     }
+ 
+diff --git a/src/shaders/film_grain_h274.c b/src/shaders/film_grain_h274.c
+index 4562c12f3..c76f2b541 100644
+--- a/src/shaders/film_grain_h274.c
++++ b/src/shaders/film_grain_h274.c
+@@ -194,8 +194,9 @@ bool pl_shader_fg_h274(pl_shader sh, pl_shader_obj *grain_state,
+     });
+ 
+     GLSL("ivec2 pos = ivec2(gl_GlobalInvocationID);     \n"
+-         "color = vec4("$") * texelFetch("$", pos, 0);  \n",
+-         SH_FLOAT(pl_color_repr_normalize(params->repr)), tex);
++         "color = vec4("$") * "$"(pos);                 \n",
++         SH_FLOAT(pl_color_repr_normalize(params->repr)),
++         sh_tex_fetch(sh, tex, params->tex->sampler_type));
+ 
+     const struct pl_h274_grain_data *data = &params->data.params.h274;
+     ident_t scale_factor = sh_var(sh, (struct pl_shader_var) {
+
+#### libbluray 1.4.0 (prebuilt by MPVKit's CI): libbluray-build patch 0001-fix-no-dadisk.patch
+diff --git forkSrcPrefix/src/file/mount_darwin.c forkDstPrefix/src/file/mount_darwin.c
+index 5b13450e973fca6f44efee5111fa49ac71b65436..4cfdafcb99418efbc1a1c5bbe88c2c0ace7cf8e4 100644
+--- forkSrcPrefix/src/file/mount_darwin.c
++++ forkDstPrefix/src/file/mount_darwin.c
+@@ -30,12 +30,19 @@
+ #define _DARWIN_C_SOURCE
+ #include <sys/stat.h>
+ 
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#if TARGET_OS_OSX
+ #include <DiskArbitration/DADisk.h>
++#endif
++#endif
+ 
+ static char *bsdname_get_mountpoint(const char *device_path)
+ {
+     char *result = NULL;
+ 
++    #ifdef __APPLE__
++    #if TARGET_OS_OSX
+     DASessionRef session = DASessionCreate(kCFAllocatorDefault);
+     if (session) {
+         DADiskRef disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, device_path);
+@@ -57,6 +64,8 @@ static char *bsdname_get_mountpoint(const char *device_path)
+         }
+         CFRelease(session);
+     }
++    #endif
++    #endif
+ 
+     return result;
+ }
+diff --git forkSrcPrefix/meson.build forkDstPrefix/meson.build
+index 08a47e05e194aeb56ff10fc2a42f631ef7c85e8f..833988b684a47efca74c26a067e385eed2500ce8 100644
+--- forkSrcPrefix/meson.build
++++ forkDstPrefix/meson.build
+@@ -52,7 +52,12 @@ endif
+ 
+ if host_machine.system() == 'darwin'
+     extra_dependencies += dependency('appleframeworks',
+-        modules: ['CoreFoundation', 'DiskArbitration'])
++        modules: ['CoreFoundation'])
++    # Only add DiskArbitration framework if headers are available (macOS systems)
++    if cc.has_header('DiskArbitration/DiskArbitration.h')
++        extra_dependencies += dependency('appleframeworks',
++            modules: ['DiskArbitration'])
++    endif
+ elif host_machine.system() == 'netbsd'
+     test_args += '-D_NETBSD_SOURCE'
+ elif host_machine.system() == 'openbsd'
+
+#### libbluray 1.4.0 (prebuilt by MPVKit's CI): libbluray-build patch 0002-fix-no-fork-and-exec.patch
+diff --git forkSrcPrefix/src/libbluray/bdj/bdj.c forkDstPrefix/src/libbluray/bdj/bdj.c
+index 359bc8f13d40f6a85abadeacd0afd59ce1ed40f3..94f12d0051573faf89c83988f0621dd5587781a9 100644
+--- forkSrcPrefix/src/libbluray/bdj/bdj.c
++++ forkDstPrefix/src/libbluray/bdj/bdj.c
+@@ -44,6 +44,7 @@
+ #include <sys/wait.h>
+ #include <limits.h>
+ #include <unistd.h>
++#include "TargetConditionals.h"
+ #endif
+ 
+ #ifdef _WIN32
+@@ -248,7 +249,7 @@ static char *_java_home_macos()
+     if (result[0])
+         return result;
+ 
+-    pid_t java_home_pid;
++    pid_t java_home_pid = -1;
+     int fd[2], exitcode;
+ 
+     if (pipe(fd)) {
+@@ -256,7 +257,12 @@ static char *_java_home_macos()
+         return NULL;
+     }
+ 
+-    switch (java_home_pid = vfork())
++    #ifdef __APPLE__
++    #if TARGET_OS_OSX
++    java_home_pid = vfork();
++    #endif
++    #endif
++    switch (java_home_pid)
+     {
+         case -1:
+             BD_DEBUG(DBG_BDJ | DBG_CRIT, "vfork failed\n");
+@@ -270,7 +276,11 @@ static char *_java_home_macos()
+             close(fd[1]);
+             close(fd[0]);
+ 
++            #ifdef __APPLE__
++            #if TARGET_OS_OSX
+             execl(MACOS_JAVA_HOME, MACOS_JAVA_HOME);
++            #endif
++            #endif
+ 
+             _exit(-1);
+ 

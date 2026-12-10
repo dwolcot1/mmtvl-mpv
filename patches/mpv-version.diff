@@ -1,0 +1,6 @@
+diff --git a/MPV_VERSION b/MPV_VERSION
+--- a/MPV_VERSION
++++ b/MPV_VERSION
+@@ -1 +1 @@
+-0.42.0-UNKNOWN
++0.42.0-dev-gfada47d15-mmtvl

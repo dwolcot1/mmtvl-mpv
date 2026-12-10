@@ -1,0 +1,84 @@
+diff --git a/src/shaders.c b/src/shaders.c
+index cdce613bb..88367d722 100644
+--- a/src/shaders.c
++++ b/src/shaders.c
+@@ -590,6 +590,17 @@ ident_t sh_tex_size(pl_shader sh, ident_t tex, enum pl_sampler_type type)
+     return size;
+ }
+ 
++ident_t sh_tex_fetch(pl_shader sh, ident_t tex, enum pl_sampler_type type)
++{
++    ident_t fetch = sh_fresh(sh, "tex_fetch");
++    if (type == PL_SAMPLER_RECT) {
++        GLSLH("#define "$"(pos) texelFetch("$", pos) \n", fetch, tex);
++    } else {
++        GLSLH("#define "$"(pos) texelFetch("$", pos, 0) \n", fetch, tex);
++    }
++    return fetch;
++}
++
+ bool sh_buf_desc_append(void *alloc, pl_gpu gpu,
+                         struct pl_shader_desc *buf_desc,
+                         struct pl_var_layout *out_layout,
+diff --git a/src/shaders.h b/src/shaders.h
+index 8a857b5ca..2c972fb34 100644
+--- a/src/shaders.h
++++ b/src/shaders.h
+@@ -209,6 +209,11 @@ ident_t sh_bind(pl_shader sh, pl_tex tex,
+ // samplers, which take texel coordinates and thus have a size of 1.0.
+ ident_t sh_tex_size(pl_shader sh, ident_t tex, enum pl_sampler_type type);
+ 
++// Returns a function-like macro `fetch(pos)` that loads the texel at the
++// integer coordinates `pos` of the bound texture `tex` with texelFetch(),
++// which takes no LOD for rectangle samplers.
++ident_t sh_tex_fetch(pl_shader sh, ident_t tex, enum pl_sampler_type type);
++
+ // Incrementally build up a buffer by adding new variable elements to the
+ // buffer, resizing buf.buffer_vars if necessary. Returns whether or not the
+ // variable could be successfully added (which may fail if you try exceeding
+diff --git a/src/shaders/film_grain_av1.c b/src/shaders/film_grain_av1.c
+index d3bca81f9..308c70adb 100644
+--- a/src/shaders/film_grain_av1.c
++++ b/src/shaders/film_grain_av1.c
+@@ -889,8 +889,8 @@ bool pl_shader_fg_av1(pl_shader sh, pl_shader_obj *grain_state,
+     });
+ 
+     ident_t tex_scale = SH_FLOAT(scale.texture_scale);
+-    GLSL("color = vec4("$") * texelFetch("$", ivec2(global_id), 0); \n",
+-         tex_scale, tex);
++    GLSL("color = vec4("$") * "$"(ivec2(global_id)); \n",
++         tex_scale, sh_tex_fetch(sh, tex, params->tex->sampler_type));
+ 
+     // If we need access to the external luma plane, load it now
+     if (tex_is_cb || tex_is_cr) {
+@@ -915,11 +915,11 @@ bool pl_shader_fg_av1(pl_shader sh, pl_shader_obj *grain_state,
+             });
+ 
+             GLSL("pos = global_id * uvec2(%du, %du);                    \n"
+-                 "averageLuma = texelFetch("$", ivec2(pos), 0)["$"];    \n"
++                 "averageLuma = "$"(ivec2(pos))["$"];                   \n"
+                  "averageLuma *= "$";                                   \n",
+                  1 << sub_x, 1 << sub_y,
+-                 luma, SH_INT(params->luma_comp),
+-                 tex_scale);
++                 sh_tex_fetch(sh, luma, params->luma_tex->sampler_type),
++                 SH_INT(params->luma_comp), tex_scale);
+         }
+     }
+ 
+diff --git a/src/shaders/film_grain_h274.c b/src/shaders/film_grain_h274.c
+index 4562c12f3..c76f2b541 100644
+--- a/src/shaders/film_grain_h274.c
++++ b/src/shaders/film_grain_h274.c
+@@ -194,8 +194,9 @@ bool pl_shader_fg_h274(pl_shader sh, pl_shader_obj *grain_state,
+     });
+ 
+     GLSL("ivec2 pos = ivec2(gl_GlobalInvocationID);     \n"
+-         "color = vec4("$") * texelFetch("$", pos, 0);  \n",
+-         SH_FLOAT(pl_color_repr_normalize(params->repr)), tex);
++         "color = vec4("$") * "$"(pos);                 \n",
++         SH_FLOAT(pl_color_repr_normalize(params->repr)),
++         sh_tex_fetch(sh, tex, params->tex->sampler_type));
+ 
+     const struct pl_h274_grain_data *data = &params->data.params.h274;
+     ident_t scale_factor = sh_var(sh, (struct pl_shader_var) {

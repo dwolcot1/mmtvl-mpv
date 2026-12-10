@@ -1,0 +1,37 @@
+diff -ruN a/Sources/BuildShared/Builders/BaseBuild.swift b/Sources/BuildShared/Builders/BaseBuild.swift
+--- a/Sources/BuildShared/Builders/BaseBuild.swift
++++ b/Sources/BuildShared/Builders/BaseBuild.swift
+@@ -2,7 +2,7 @@
+ 
+ open class BaseBuild {
+     public static var defaultPath: String {
+-        "/Library/Frameworks/Python.framework/Versions/Current/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
++        (ProcessInfo.processInfo.environment["MPVKB_TOOLS_BIN"].map { $0 + ":" } ?? "") + "/Library/Frameworks/Python.framework/Versions/Current/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+     }
+ 
+     public static var splitPlatformGroups: [String: [PlatformType]] {
+diff -ruN a/Sources/BuildShared/Models/PlatformType.swift b/Sources/BuildShared/Models/PlatformType.swift
+--- a/Sources/BuildShared/Models/PlatformType.swift
++++ b/Sources/BuildShared/Models/PlatformType.swift
+@@ -75,11 +75,7 @@
+             return [.arm64, .x86_64]
+         case .macos:
+             // Note: macOS cannot use arm64 first, otherwise release builds will fail
+-            #if arch(x86_64)
+-            return [.x86_64, .arm64]
+-            #else
+-            return [.arm64, .x86_64]
+-            #endif
++            return [.arm64] // mpvkit-build: macOS arm64 only
+         case .maccatalyst:
+             return [.arm64, .x86_64]
+         }
+@@ -203,6 +199,8 @@
+         if self == .tvos || self == .tvsimulator {
+             cflags.append("-DHAVE_FORK=0")
+         }
++        // mpvkit-build: MPVKB_EXTRA_CFLAGS (space-separated) goes on every C, C++, ObjC and asm compile
++        cflags += (ProcessInfo.processInfo.environment["MPVKB_EXTRA_CFLAGS"] ?? "").split(separator: " ").map(String.init)
+         return cflags
+     }
+     
