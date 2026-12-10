@@ -11,6 +11,14 @@
 #              framework binary: `strings -a` reads only the slice
 #   S-L1 (2)   a /tmp …/etc/mpv path appended to Libmpv
 #   S-L4 (0)   BUILD-INFO.md saying "Build: resumed"
+#   dups (7)   Libunibreak's archive replaced by one whose two members both define planted_dup()
+#              (what strip -S did to v0.43.0-dev.1's Libdovi), and Libfribidi's replaced by one whose two
+#              members share the file name x.o (a/x.o, b/x.o) and both define planted_same(); the
+#              untouched copy passes section 7
+#   strip (8)  Libmpv replaced by its unstripped archive (as the MPVKit scripts made it, before build.sh's
+#              strip -S: what a broken strip guard ships), Libfribidi by an archive of a `-g` object
+#              (DWARF debug info), and BUILD-INFO.md's "Not stripped" list given a stripped archive
+#              (Libass); none is declared, so each must FAIL; the untouched copy passes section 8
 #   S-L5 (6)   an email and a private IPv4 address in a repository file (and the same in LICENSES/,
 #              which is out of scope and must not trip)
 #
@@ -63,9 +71,9 @@ rezip() { rm -f "$1"; (cd "$2" && /usr/bin/zip -q -r -X "$1" .); }
 
 rm -rf "$T"; mkdir -p "$T"
 
-echo "== baseline: an untouched copy passes sections 0 2 5 6"
+echo "== baseline: an untouched copy passes sections 0 2 5 6 7 8"
 c="$(fresh_copy baseline)"
-st="$(run_check "$c" "0 2 5 6" "$T/baseline.out")"
+st="$(run_check "$c" "0 2 5 6 7 8" "$T/baseline.out")"
 if [ "$st" = 0 ]; then pass "$(tail -1 "$T/baseline.out")"; else nope "baseline failed:"; sed 's/^/    | /' "$T/baseline.out" | tail -15; fi
 
 echo "== S-M1, section 5: a planted source tarball"
@@ -105,6 +113,59 @@ expect_fail "$T/section2.out" "$st" \
   "Libuchardet.xcframework/macos-arm64/planted-hits.txt contains the builder's identity" \
   "Libswresample.xcframework/macos-arm64/Libswresample.framework/Versions/A/Libswresample contains the builder's identity" \
   "Libmpv: mpv's config folder is in a /tmp path"
+
+echo "== section 7: an archive with one symbol defined in two members"
+c="$(fresh_copy dups)"
+D="$c/repo/dist"; U="$c/unz"; mkdir -p "$U/d" "$c/obj"
+(cd "$U/d" && unzip -q "$D/Libunibreak.xcframework.zip")
+ub="$U/d/Libunibreak.xcframework/macos-arm64/Libunibreak.framework/Versions/A/Libunibreak"
+printf 'int planted_dup(void) { return 1; }\nint planted_one(void) { return 1; }\n' > "$c/obj/one.c"
+printf 'int planted_dup(void) { return 2; }\nint planted_two(void) { return 2; }\n' > "$c/obj/two.c"
+xcrun clang -arch arm64 -c "$c/obj/one.c" -o "$c/obj/one.o"
+xcrun clang -arch arm64 -c "$c/obj/two.c" -o "$c/obj/two.o"
+rm -f "$ub"; xcrun libtool -static -o "$ub" "$c/obj/one.o" "$c/obj/two.o" 2>/dev/null
+rezip "$D/Libunibreak.xcframework.zip" "$U/d"
+# two members with one file name: real archives repeat member names (Libdav1d, Libavcodec, …)
+mkdir -p "$U/f" "$c/obj/a" "$c/obj/b"
+(cd "$U/f" && unzip -q "$D/Libfribidi.xcframework.zip")
+fb="$U/f/Libfribidi.xcframework/macos-arm64/Libfribidi.framework/Versions/A/Libfribidi"
+printf 'int planted_same(void) { return 1; }\n' > "$c/obj/a/x.c"
+printf 'int planted_same(void) { return 2; }\nint planted_other(void) { return 2; }\n' > "$c/obj/b/x.c"
+xcrun clang -arch arm64 -c "$c/obj/a/x.c" -o "$c/obj/a/x.o"
+xcrun clang -arch arm64 -c "$c/obj/b/x.c" -o "$c/obj/b/x.o"
+rm -f "$fb"; xcrun libtool -static -o "$fb" "$c/obj/a/x.o" "$c/obj/b/x.o" 2>/dev/null
+[ "$(ar -t "$fb" | grep -c '^x\.o$')" = 2 ] || nope "the planted Libfribidi doesn't hold two members named x.o"
+rezip "$D/Libfribidi.xcframework.zip" "$U/f"
+st="$(run_check "$c" "7" "$T/dups.out")"
+expect_fail "$T/dups.out" "$st" "Libunibreak: 1 symbols defined in two or more members, e.g. _planted_dup" \
+  "Libfribidi: 1 symbols defined in two or more members, e.g. _planted_same"
+
+echo "== section 8: an unstripped archive, debug info, a false declaration"
+c="$(fresh_copy strip)"
+D="$c/repo/dist"; U="$c/unz"; mkdir -p "$U/m" "$U/f" "$c/obj" "$c/pre"
+pre="$W/src/dist/release/Libmpv.xcframework.zip"
+if [ -f "$pre" ]; then
+  (cd "$c/pre" && unzip -q "$pre")
+  pb="$(find "$c/pre/Libmpv.xcframework" -type f -path '*macos*' -name Libmpv | head -1)"
+  (cd "$U/m" && unzip -q "$D/Libmpv.xcframework.zip")
+  mb="$U/m/Libmpv.xcframework/macos-arm64/Libmpv.framework/Versions/A/Libmpv"
+  rm -f "$mb"; lipo -thin arm64 "$pb" -output "$mb" 2>/dev/null || cp "$pb" "$mb"
+  rezip "$D/Libmpv.xcframework.zip" "$U/m"
+  want_mpv="Libmpv: strip -S would remove"
+else
+  echo "  (no unstripped Libmpv in the work folder; that plant is skipped)"; want_mpv=""
+fi
+(cd "$U/f" && unzip -q "$D/Libfribidi.xcframework.zip")
+fb="$U/f/Libfribidi.xcframework/macos-arm64/Libfribidi.framework/Versions/A/Libfribidi"
+printf 'int planted_debug(int x) { return x + 1; }\n' > "$c/obj/g.c"
+xcrun clang -arch arm64 -g -c "$c/obj/g.c" -o "$c/obj/g.o"
+rm -f "$fb"; xcrun libtool -static -o "$fb" "$c/obj/g.o" 2>/dev/null
+rezip "$D/Libfribidi.xcframework.zip" "$U/f"
+sed -i '' -E 's/^(\*\*Not stripped:\*\* .*)\.$/\1, Libass (strip -S would change 0 linker-visible names)./' "$c/repo/BUILD-INFO.md"
+st="$(run_check "$c" "8" "$T/strip.out")"
+expect_fail "$T/strip.out" "$st" ${want_mpv:+"$want_mpv"} \
+  "Libfribidi: debug info (" \
+  "Libass is declared not stripped, but strip -S leaves its linker-visible names alone"
 
 echo "== S-L4, section 0: a resumed build"
 c="$(fresh_copy resumed)"

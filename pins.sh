@@ -4,7 +4,7 @@
 # A file input is downloaded to a .part file and checked against its SHA-256 before it is used.
 
 # The release this recipe makes (the GitHub release tag of this repository).
-RELEASE_TAG="v0.43.0-dev.1"
+RELEASE_TAG="v0.43.0-dev.2"
 RELEASE_URL_BASE="https://github.com/dwolcot1/mmtvl-mpv/releases/download/${RELEASE_TAG}"
 
 # ---- Built from source here ------------------------------------------------------------------------

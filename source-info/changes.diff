@@ -1,4 +1,4 @@
-# changes.diff: every change to upstream source in the v0.43.0-dev.1 binaries of mmtvl-mpv.
+# changes.diff: every change to upstream source in the v0.43.0-dev.2 binaries of mmtvl-mpv.
 # Each section names the component, its upstream commit, and the patch as applied (git apply -p1).
 
 #### mpv fada47d1580c5a3dce64c19ddeb5393b1757cd24: MPVKit patch 0001-player-add-moltenvk-context.patch

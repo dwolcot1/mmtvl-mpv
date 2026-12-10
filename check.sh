@@ -7,9 +7,10 @@
 #  2. No archive, header, module map, plist or text file inside any zip, nor Package.swift,
 #     SHA256SUMS, BUILD-INFO.md, source-info/ or LICENSES/, contains "/Users/", "/home/", the builder's
 #     login name, full name or host name (all read at run time; this file names none of them).
-#     One documented exception: the 7 frameworks MPVKit's CI prebuilt keep paths of GitHub's macOS
-#     runners ("/Users/runner/work/<lib>-build/", "/Users/runner/.rustup/", "/Users/runner/.cargo/registry/") in assert and panic
-#     strings; those are listed, counted and allowed only in those 7 and only with those prefixes.
+#     One documented exception: 5 frameworks MPVKit's CI prebuilt (gmp, gnutls, Libcrypto, Libdovi,
+#     Libluajit) keep paths of GitHub's macOS runners ("/Users/runner/work/<lib>-build/",
+#     "/Users/runner/.rustup/", "/Users/runner/.cargo/registry/") in assert and panic strings; those
+#     are listed, counted and allowed only in those 5 and only with those prefixes.
 #  3. No archive defines or needs a symbol of a GPL-only or non-free library (libsmbclient, x264,
 #     x265, libpostproc, rubberband, vid.stab, xvid, frei0r, fdk-aac, avisynth); FFmpeg's licence
 #     string is LGPL v3 and its config says CONFIG_GPL 0 and CONFIG_NONFREE 0; mpv was configured
@@ -20,6 +21,16 @@
 #     address and no private (RFC 1918) or link-local IPv4 address. Scope: LICENSES/ is left out (verbatim
 #     upstream licence texts name their authors' addresses), and so are the zips and tarballs (upstream
 #     sources and headers do too); this Mac's own addresses are checked everywhere, with section 2's names.
+#  7. No archive defines the same non-weak external or private-external symbol in two members (the
+#     linker refuses such an archive once both members are pulled in; v0.43.0-dev.1's Libdovi after
+#     `strip -S`). tools/symcheck.py reads `nm -m`. Duplicates across archives aren't this check's
+#     concern: some are upstream's (see test/render-test.sh) and a normal link takes one copy.
+#  8. Stripped as declared. BUILD-INFO.md's "Not stripped" list is the declaration (and, when the work
+#     folder exists, must equal build.sh's logs/not-stripped.txt). (a) An archive not on the list carries
+#     no debug info (no __DWARF section, no stabs) and `strip -S` on a copy removes no symbol entry (it was
+#     stripped). (b) An archive on the list is one whose linker-visible names `strip -S` would change
+#     (tools/symcheck.py on a copy), so nothing that could be stripped is left unstripped. (c) A listed
+#     archive holds no path of this build's work folder (section 2 covers this Mac's identity).
 #  0 (first). The build was clean: BUILD-INFO.md says "Build: clean", and so does the work folder's
 #     record when there is one (build.sh --resume builds are never publishable).
 #  2 also: mpv's global config folder and FFmpeg's data folder are compiled in as /nonexistent/…, never
@@ -40,7 +51,7 @@ DIST="$REPO/dist"
 W=/private/tmp/mmtvl-mpv-build
 CW="${CHECK_WORK:-$W}"
 X="$CW/check"
-SECTIONS=" ${CHECK_SECTIONS:-0 1 2 3 4 5 6} "
+SECTIONS=" ${CHECK_SECTIONS:-0 1 2 3 4 5 6 7 8} "
 want() { case "$SECTIONS" in *" $1 "*) return 0 ;; esac; return 1; }
 # count <fixed string> <file|->: how many lines hold it (0 when none); reads all its input
 count() { grep -a -c -F -- "$1" "$2" || true; }
@@ -69,7 +80,7 @@ pattern='/Users/|/home/'
 for v in "${ids[@]}"; do
   pattern="$pattern|$(printf '%s' "$v" | sed 's/[][\.*^$|?+(){}]/\\&/g')"
 done
-PREBUILT_WITH_CI_PATHS="gmp gnutls hogweed nettle Libcrypto Libdovi Libluajit"
+PREBUILT_WITH_CI_PATHS="gmp gnutls Libcrypto Libdovi Libluajit"
 ALLOWED_CI_PREFIX='^/Users/runner/(work/[A-Za-z0-9_.-]+-build/|\.rustup/|\.cargo/registry/)'
 
 [ -d "$DIST" ] || { echo "check.sh: no dist/ (run ./build.sh)"; exit 1; }
@@ -116,7 +127,7 @@ fi
 
 # ---- unpack ------------------------------------------------------------------------------------------------
 rm -rf "$X"; mkdir -p "$X"
-if want 2 || want 3 || want 4; then
+if want 2 || want 3 || want 4 || want 7 || want 8; then
   for z in "$DIST"/*.xcframework.zip; do
     (cd "$X" && /usr/bin/unzip -q "$z") || bad "unzip $z"
   done
@@ -266,6 +277,73 @@ while IFS= read -r -d '' f; do
 done < <(find "$REPO" \( -path "$REPO/.git" -o -path "$DIST" -o -path "$REPO/LICENSES" -o -path "$REPO/.build" -o -path "$REPO/.swiftpm" \) -prune -o -type f -print0)
 stop_if_failed addresses
 echo "ok: $nf files meant for git (LICENSES/ aside) hold no email or private IPv4 address"
+fi
+
+# ---- 7. one definition per name in each archive ---------------------------------------------------------
+if want 7; then
+echo "== 7. no symbol defined twice in an archive"
+na=0
+for x in "$X"/*.xcframework; do
+  name="$(basename "$x" .xcframework)"
+  b="$x/macos-arm64/$name.framework/$name"
+  [ -e "$b" ] || b="$(ls "$x"/macos-arm64/*.a 2>/dev/null | head -1)"
+  [ -n "$b" ] && [ -e "$b" ] || { bad "$name: no archive"; continue; }
+  na=$((na + 1))
+  st=0; python3 -I "$REPO/tools/symcheck.py" dups "$b" > "$CW/check-dups.txt" 2>&1 || st=$?
+  if [ "$st" != 0 ]; then
+    bad "$name: $(grep -c . "$CW/check-dups.txt" || true) symbols defined in two or more members, e.g. $(head -3 "$CW/check-dups.txt" | cut -f1 | cut -c1-90 | tr '\n' ' ')"
+  fi
+done
+rm -f "$CW/check-dups.txt"
+[ "$na" = 29 ] || bad "checked $na archives, expected 29"
+stop_if_failed duplicates
+echo "ok: 29 archives, none defines a symbol in two members"
+fi
+
+# ---- 8. stripped as declared -------------------------------------------------------------------------------
+if want 8; then
+echo "== 8. stripped as declared"
+# the declaration: "**Not stripped:** A (strip -S would change N linker-visible names), B (…)."
+declared="$(sed -n 's/^\*\*Not stripped:\*\* //p' "$REPO/BUILD-INFO.md" | head -1 \
+  | grep -oE '(^|, )[A-Za-z0-9_]+ \(strip -S' | sed -E 's/^, //; s/ \(strip -S$//' | LC_ALL=C sort | tr '\n' ' ' || true)"
+if [ -z "${CHECK_REPO:-}" ] && [ -f "$W/logs/not-stripped.txt" ]; then
+  logged="$(awk '{ print $1 }' "$W/logs/not-stripped.txt" | LC_ALL=C sort | tr '\n' ' ')"
+  [ "$declared" = "$logged" ] || bad "BUILD-INFO.md declares not stripped: '${declared% }', build.sh logged: '${logged% }'"
+fi
+S8="$CW/check-strip"; rm -rf "$S8"; mkdir -p "$S8"
+n_stripped=0
+for x in "$X"/*.xcframework; do
+  name="$(basename "$x" .xcframework)"
+  b="$x/macos-arm64/$name.framework/$name"
+  [ -e "$b" ] || b="$(ls "$x"/macos-arm64/*.a 2>/dev/null | head -1)"
+  [ -n "$b" ] && [ -e "$b" ] || { bad "$name: no archive"; continue; }
+  # the same file name for both nm runs, so their output differs only where the strip changed something
+  cp -L "$b" "$S8/a"
+  ( cd "$S8" && nm -a -m a > before.txt 2>/dev/null; python3 -I "$REPO/tools/symcheck.py" names a > names-before.txt
+    strip -S a 2>/dev/null; nm -a -m a > after.txt 2>/dev/null; python3 -I "$REPO/tools/symcheck.py" names a > names-after.txt ) \
+    || { bad "$name: couldn't strip a copy"; continue; }
+  case " $declared " in
+    *" $name "*)
+      cmp -s "$S8/names-before.txt" "$S8/names-after.txt" \
+        && bad "$name is declared not stripped, but strip -S leaves its linker-visible names alone: it should be stripped"
+      [ "$(runs "$b" | grep -a -c -E '/(private/)?tmp/mmtvl-mpv-build' || true)" = 0 ] \
+        || bad "$name (not stripped) holds a path of the build's work folder"
+      ;;
+    *)
+      n_stripped=$((n_stripped + 1))
+      dw="$(otool -l "$b" 2>/dev/null | grep -c 'segname __DWARF' || true)"
+      [ "$dw" = 0 ] || bad "$name: debug info ($dw __DWARF sections), and it isn't declared not stripped"
+      stabs="$(nm -a "$b" 2>/dev/null | grep -cE '^[0-9a-f]* +- [0-9a-f]+ [0-9a-f]+ +[A-Z]' || true)"
+      [ "$stabs" = 0 ] || bad "$name: debug info ($stabs stabs), and it isn't declared not stripped"
+      nb="$(grep -c . "$S8/before.txt" || true)"; na="$(grep -c . "$S8/after.txt" || true)"
+      [ "$nb" = "$na" ] || bad "$name: strip -S would remove $((nb - na)) symbol entries, and it isn't declared not stripped"
+      ;;
+  esac
+done
+for d in $declared; do [ -d "$X/$d.xcframework" ] || bad "BUILD-INFO.md declares $d not stripped; there is no such archive"; done
+rm -rf "$S8"
+stop_if_failed stripping
+echo "ok: $n_stripped archives stripped, not stripped as declared: $(printf "%s" "${declared:-none}" | sed "s/ *$//")"
 fi
 
 rm -rf "$X"
